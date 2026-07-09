@@ -20,7 +20,7 @@ cable_terminus/
 ├── update_osm_fresh_from_overpass.py   # Обновление адресов OSM (MapObjectOSM)
 ├── update_osm_power_objects_from_overpass.py  # Обновление энергообъектов OSM
 ├── docs/                               # Документация и сгенерированные отчёты
-└── exports/                            # CSV/JSON выгрузки
+└── exports/                            # CSV/JSON выгрузки (генерируются локально, не в git)
 ```
 
 ## Требования
@@ -74,7 +74,7 @@ python analyze_postgis.py
 python generate_cable_line_endpoints.py
 ```
 
-Результат:
+Результат (файлы создаются в `exports/`, в репозиторий не попадают):
 
 | Файл | Описание |
 |------|----------|

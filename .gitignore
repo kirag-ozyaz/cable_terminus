@@ -25,5 +25,6 @@ env/
 .DS_Store
 Thumbs.db
 
-# Local overrides
-exports/cable_line_engineer_updated.csv
+# Generated exports (run scripts locally)
+exports/*
+!exports/.gitkeep
