@@ -111,6 +111,4 @@ python update_osm_power_objects_from_overpass.py
 - [Обновление OSM адресов](docs/osm_fresh_update.md)
 - [Обновление OSM энергообъектов](docs/osm_power_objects_update.md)
 
-## Лицензия
 
-Проект для внутреннего использования. Уточняйте условия распространения у правообладателя данных.
