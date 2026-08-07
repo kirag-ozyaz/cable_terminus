@@ -70,7 +70,7 @@ def tags_value(tags: dict[str, Any], *keys: str) -> str | None:
     return None
 
 
-# Точки/линии приводим к MultiPolygon (как Sity.MapObjectOSM), чтобы QGIS видел конкретный тип.
+# Точки/линии → MultiPolygon для QGIS; поиск к концу КЛ — до края полигона (ST_Distance).
 POINT_HALF_SIZE_DEG = 1e-5
 LINE_HALF_WIDTH_DEG = 1e-5
 

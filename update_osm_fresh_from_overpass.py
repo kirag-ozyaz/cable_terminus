@@ -142,7 +142,8 @@ def house_as_int(value: str | None) -> int | None:
     return int(digits) if digits else None
 
 
-# ~1 м в градусах — точки OSM (addr nodes) приводим к MultiPolygon, как в Sity.MapObjectOSM.
+# ~1 м в градусах — точки OSM (addr nodes) → MultiPolygon для QGIS.
+# Поиск ближайшего адреса к концу КЛ идёт до края полигона (ST_Distance), отдельная точка не нужна.
 POINT_HALF_SIZE_DEG = 1e-5
 
 

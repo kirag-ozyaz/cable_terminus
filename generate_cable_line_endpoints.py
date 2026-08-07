@@ -26,8 +26,10 @@ CONNECTION = {
 }
 
 NETWORK_SCHEMA = "NetworkElectric"
-OSM_SCHEMA = os.environ.get("OSM_SCHEMA", "Sity")
-OSM_TABLE = os.environ.get("OSM_TABLE", "MapObjectOSM")
+# Адреса/энергообъекты OSM: MultiPolygon (QGIS). Ближайший объект —
+# по минимальному расстоянию до края полигона (ST_Distance / ST_DWithin), не до центра.
+OSM_SCHEMA = os.environ.get("OSM_SCHEMA", "OSMFresh")
+OSM_TABLE = os.environ.get("OSM_TABLE", "MapObjectOSM_UlyanovskOblast")
 OSM_POWER_SCHEMA = os.environ.get("OSM_POWER_SCHEMA", "OSMFresh")
 OSM_POWER_TABLE = os.environ.get("OSM_POWER_TABLE", "PowerObjectsOSM")
 
@@ -886,9 +888,9 @@ def write_report(
         "## Логика",
         "",
         "- Для каждой геометрии КЛ строятся две точки: начало и конец линии после `ST_LineMerge`/`ST_Dump`.",
-        "- Для каждого конца ищется ближайшая подстанция из `NetworkElectric.SubStationN` и `NetworkElectric.SubStation` по минимальному расстоянию.",
-        f"- Для каждого конца подбираются ближайшие адресные полигоны `{OSM_SCHEMA}.{OSM_TABLE}` в заданном радиусе.",
-        f"- Для каждого конца дополнительно ищется ближайший OSM-энергообъект из `{OSM_POWER_SCHEMA}.{OSM_POWER_TABLE}`.",
+        "- Для каждого конца ищется ближайшая подстанция из `NetworkElectric.SubStationN` и `NetworkElectric.SubStation` (точки) по минимальному расстоянию.",
+        f"- Для каждого конца подбираются ближайшие адресные полигоны `{OSM_SCHEMA}.{OSM_TABLE}`: расстояние до **края** полигона (`ST_Distance`/`ST_DWithin`), не до центра.",
+        f"- Аналогично ищется ближайший OSM-энергообъект из `{OSM_POWER_SCHEMA}.{OSM_POWER_TABLE}` (тоже MultiPolygon, расстояние до края).",
         "- По наименованию КЛ дополнительно ищутся маркеры подстанций `ПС`, `ТП`, `РП`, `ЦП`, `ПП` и сравниваются с геометрическим признаком станционных концов.",
         "- Если в названии есть подстанционные маркеры, итоговый признак станционности концов берется по названию; если маркеров нет, используется геометрия.",
         "- Прямые запросы к OpenStreetMap не используются: для массовой выгрузки применяются локальные OSM-данные из базы.",

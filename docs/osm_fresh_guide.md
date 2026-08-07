@@ -11,7 +11,13 @@
 | `OSMFresh.MapObjectOSM_UlyanovskOblast` | Адреса/здания по области | Overpass, режим `area` |
 | `OSMFresh.PowerObjectsOSM` | ТП, ПС, РП и др. энергообъекты | Overpass по области |
 
-Геометрия во всех таблицах: **`MultiPolygon`**, SRID **4326** (удобно для QGIS; точки OSM превращаются в маленький полигон ~1 м).
+Геометрия во всех таблицах: одно поле **`geom`** типа **`MultiPolygon`**, SRID **4326**.
+
+Концепция:
+
+- **QGIS** — один слой с полигонами (здания, площадки; бывшие OSM-node → квадрат ~1 м).
+- **Поиск ближайшего здания/энергообъекта к концу КЛ** — по минимальному расстоянию до **края** полигона (`ST_Distance` / `ST_DWithin`), не до центра и не через отдельное точечное поле.
+- Отдельное поле `geom_point` не используется: для привязки адреса достаточно расстояния до контура.
 
 ## Обновление и заполнение
 
@@ -63,21 +69,21 @@ python update_osm_all_from_overpass.py
 | Адреса (узкий вариант) | `OSMFresh.MapObjectOSM` | Только зона вокруг КЛ, быстрее |
 | Адреса (наследие) | `Sity.MapObjectOSM` | Локальный контур; Overpass его не обновляет |
 
-По умолчанию в коде endpoints сейчас: адреса из `Sity.MapObjectOSM`, power из `OSMFresh.PowerObjectsOSM`.
+По умолчанию в endpoints: адреса из `OSMFresh.MapObjectOSM_UlyanovskOblast`, power из `OSMFresh.PowerObjectsOSM`.
 
-Рекомендуемый запуск с адресами из OSMFresh:
+Наследие `Sity.MapObjectOSM` (тоже MultiPolygon, Overpass его не трогает):
 
 ```powershell
-$env:OSM_SCHEMA = "OSMFresh"
-$env:OSM_TABLE = "MapObjectOSM_UlyanovskOblast"
+$env:OSM_SCHEMA = "Sity"
+$env:OSM_TABLE = "MapObjectOSM"
 python generate_cable_line_endpoints.py
 ```
 
 ### OSMFresh или Sity — или оба?
 
-- **OSMFresh лучше**, если нужна свежесть и пересборка из Overpass.
-- **Sity** имеет смысл, если там лучше заполнены локальные поля (`Sity`, `streetName`, `House`) или есть ручные правки.
-- **Оба сразу** дали бы максимум покрытия, но endpoints сейчас ходит только в одну адресную таблицу. Практичный путь: основной источник — OSMFresh; Sity — для сравнения качества.
+- **OSMFresh** — основной источник: свежесть и пересборка из Overpass.
+- **Sity** — если там лучше локальные поля (`Sity`, `streetName`, `House`) или есть ручные правки.
+- Endpoints ходит только в одну адресную таблицу; для сравнения качества можно прогнать оба варианта по очереди.
 
 ## QGIS
 

@@ -5,7 +5,7 @@
   - OSMFresh.MapObjectOSM_UlyanovskOblast   — адреса по области
   - OSMFresh.PowerObjectsOSM               — энергообъекты по области
 
-Геометрия во всех таблицах: MultiPolygon, SRID 4326 (совместимо с QGIS).
+Геометрия во всех таблицах: MultiPolygon, SRID 4326 (QGIS + поиск до края полигона).
 
 Запуск:
   python update_osm_all_from_overpass.py
