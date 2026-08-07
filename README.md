@@ -17,6 +17,7 @@
 cable_terminus/
 ├── analyze_postgis.py                  # Анализ PostGIS-базы, отчёты в docs/
 ├── generate_cable_line_endpoints.py    # Выгрузка концов КЛ в exports/
+├── update_osm_all_from_overpass.py     # Полное обновление OSMFresh (адреса + энергообъекты)
 ├── update_osm_fresh_from_overpass.py   # Обновление адресов OSM (MapObjectOSM)
 ├── update_osm_power_objects_from_overpass.py  # Обновление энергообъектов OSM
 ├── docs/                               # Документация и сгенерированные отчёты
@@ -88,12 +89,28 @@ python generate_cable_line_endpoints.py
 
 ### Обновление OSM-данных из Overpass API
 
+Полное пересоздание и заполнение таблиц `OSMFresh` (геометрия `MultiPolygon`, SRID 4326):
+
+```bash
+python update_osm_all_from_overpass.py
+```
+
+Заполняет:
+- `OSMFresh.MapObjectOSM` — адреса по bbox кабельных линий
+- `OSMFresh.MapObjectOSM_UlyanovskOblast` — адреса по области
+- `OSMFresh.PowerObjectsOSM` — энергообъекты по области
+
+Отдельные шаги:
+
 ```bash
 python update_osm_fresh_from_overpass.py
 python update_osm_power_objects_from_overpass.py
 ```
 
-Дополнительные переменные: `OSM_AREA_NAME`, `OVERPASS_URL`, `OSM_FRESH_SCHEMA`, `OSM_POWER_SCHEMA`.
+Дополнительные переменные: `OSM_AREA_NAME`, `OVERPASS_URL`, `OSM_FRESH_SCHEMA`, `OSM_POWER_SCHEMA`,
+`OSM_SKIP_BBOX`, `OSM_SKIP_AREA`, `OSM_SKIP_POWER`.
+
+Подробнее (таблицы, QGIS, что брать в endpoints): [docs/osm_fresh_guide.md](docs/osm_fresh_guide.md).
 
 ## Логика определения концов КЛ
 
@@ -106,6 +123,7 @@ python update_osm_power_objects_from_overpass.py
 
 ## Документация
 
+- [OSMFresh: обновление и использование](docs/osm_fresh_guide.md)
 - [Описание инженерного CSV](docs/cable_line_engineer_csv.md)
 - [Анализ PostGIS-базы](docs/postgis_database_analysis.md)
 - [Обновление OSM адресов](docs/osm_fresh_update.md)

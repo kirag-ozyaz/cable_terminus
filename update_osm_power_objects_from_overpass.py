@@ -70,8 +70,42 @@ def tags_value(tags: dict[str, Any], *keys: str) -> str | None:
     return None
 
 
-def point_wkt(lon: float, lat: float) -> str:
-    return f"POINT({lon} {lat})"
+# Точки/линии приводим к MultiPolygon (как Sity.MapObjectOSM), чтобы QGIS видел конкретный тип.
+POINT_HALF_SIZE_DEG = 1e-5
+LINE_HALF_WIDTH_DEG = 1e-5
+
+
+def multipolygon_wkt_from_point(lon: float, lat: float) -> str:
+    h = POINT_HALF_SIZE_DEG
+    ring = (
+        f"{lon - h} {lat - h}, {lon + h} {lat - h}, "
+        f"{lon + h} {lat + h}, {lon - h} {lat + h}, {lon - h} {lat - h}"
+    )
+    return f"MULTIPOLYGON((({ring})))"
+
+
+def multipolygon_wkt_from_ring(coords: list[tuple[float, float]]) -> str | None:
+    if len(coords) < 4:
+        return None
+    if coords[0] != coords[-1]:
+        coords = coords + [coords[0]]
+    coord_text = ", ".join(f"{lon} {lat}" for lon, lat in coords)
+    return f"MULTIPOLYGON((({coord_text})))"
+
+
+def multipolygon_wkt_from_linestring(coords: list[tuple[float, float]]) -> str | None:
+    if len(coords) < 2:
+        return None
+    # Узкий «коридор» вокруг линии — достаточно для отображения и поиска по близости.
+    w = LINE_HALF_WIDTH_DEG
+    left: list[tuple[float, float]] = []
+    right: list[tuple[float, float]] = []
+    for lon, lat in coords:
+        left.append((lon - w, lat - w))
+        right.append((lon + w, lat + w))
+    ring = left + list(reversed(right))
+    ring.append(ring[0])
+    return multipolygon_wkt_from_ring(ring)
 
 
 def geometry_wkt(points: list[dict[str, Any]]) -> str | None:
@@ -79,15 +113,13 @@ def geometry_wkt(points: list[dict[str, Any]]) -> str | None:
         return None
     coords = [(float(point["lon"]), float(point["lat"])) for point in points]
     if len(coords) >= 4 and coords[0] == coords[-1]:
-        coord_text = ", ".join(f"{lon} {lat}" for lon, lat in coords)
-        return f"POLYGON(({coord_text}))"
-    coord_text = ", ".join(f"{lon} {lat}" for lon, lat in coords)
-    return f"LINESTRING({coord_text})"
+        return multipolygon_wkt_from_ring(coords)
+    return multipolygon_wkt_from_linestring(coords)
 
 
 def element_wkt(element: dict[str, Any]) -> str | None:
     if element["type"] == "node":
-        return point_wkt(float(element["lon"]), float(element["lat"]))
+        return multipolygon_wkt_from_point(float(element["lon"]), float(element["lat"]))
     geometry = element.get("geometry") or []
     return geometry_wkt(geometry)
 
@@ -111,13 +143,13 @@ def element_row(element: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def create_target_table(conn: psycopg.Connection) -> None:
+def create_target_table(conn: psycopg.Connection, schema: str, table: str) -> None:
     with conn.cursor() as cur:
-        cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {schema}").format(schema=sql.Identifier(TARGET_SCHEMA)))
+        cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {schema}").format(schema=sql.Identifier(schema)))
         cur.execute(
             sql.SQL("DROP TABLE IF EXISTS {schema}.{table}").format(
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
         cur.execute(
@@ -125,7 +157,7 @@ def create_target_table(conn: psycopg.Connection) -> None:
                 """
                 CREATE TABLE {schema}.{table} (
                     id serial PRIMARY KEY,
-                    geom geometry(Geometry, 4326),
+                    geom geometry(MultiPolygon, 4326),
                     osm_type varchar,
                     osm_id bigint,
                     name text,
@@ -137,11 +169,11 @@ def create_target_table(conn: psycopg.Connection) -> None:
                     tags jsonb
                 )
                 """
-            ).format(schema=sql.Identifier(TARGET_SCHEMA), table=sql.Identifier(TARGET_TABLE))
+            ).format(schema=sql.Identifier(schema), table=sql.Identifier(table))
         )
 
 
-def insert_rows(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> None:
+def insert_rows(conn: psycopg.Connection, schema: str, table: str, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
     query = sql.SQL(
@@ -151,7 +183,7 @@ def insert_rows(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> None:
         VALUES
             (ST_GeomFromEWKT(%s), %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
         """
-    ).format(schema=sql.Identifier(TARGET_SCHEMA), table=sql.Identifier(TARGET_TABLE))
+    ).format(schema=sql.Identifier(schema), table=sql.Identifier(table))
     values = [
         (
             f"SRID=4326;{row['geom_wkt']}",
@@ -171,34 +203,48 @@ def insert_rows(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> None:
         cur.executemany(query, values)
 
 
-def add_indexes(conn: psycopg.Connection) -> None:
+def add_indexes(conn: psycopg.Connection, schema: str, table: str) -> None:
     with conn.cursor() as cur:
         cur.execute(
             sql.SQL("CREATE INDEX {idx} ON {schema}.{table} USING gist (geom)").format(
-                idx=sql.Identifier(f"{TARGET_TABLE}_geom_gix"),
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                idx=sql.Identifier(f"{table}_geom_gix"),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
         cur.execute(
             sql.SQL("CREATE INDEX {idx} ON {schema}.{table} (osm_id)").format(
-                idx=sql.Identifier(f"{TARGET_TABLE}_osm_id_idx"),
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                idx=sql.Identifier(f"{table}_osm_id_idx"),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
         cur.execute(
             sql.SQL("CREATE INDEX {idx} ON {schema}.{table} (power)").format(
-                idx=sql.Identifier(f"{TARGET_TABLE}_power_idx"),
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                idx=sql.Identifier(f"{table}_power_idx"),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
-        cur.execute(sql.SQL("ANALYZE {schema}.{table}").format(schema=sql.Identifier(TARGET_SCHEMA), table=sql.Identifier(TARGET_TABLE)))
+        cur.execute(
+            sql.SQL("ANALYZE {schema}.{table}").format(
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
+            )
+        )
 
 
-def write_report(downloaded: int, inserted: int, elapsed_s: float) -> None:
+def write_report(
+    schema: str,
+    table: str,
+    area_name: str,
+    downloaded: int,
+    inserted: int,
+    elapsed_s: float,
+    report_path: Path | None = None,
+) -> Path:
     DOCS_DIR.mkdir(exist_ok=True)
+    output = report_path or REPORT_OUTPUT
     generated_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     lines = [
         "# Обновление OSM-энергообъектов",
@@ -206,37 +252,63 @@ def write_report(downloaded: int, inserted: int, elapsed_s: float) -> None:
         f"Дата формирования: {generated_at}",
         "",
         f"- Источник: `{OVERPASS_URL}`.",
-        f"- Область: `{OSM_AREA_NAME}`.",
-        f"- Целевая таблица: `{TARGET_SCHEMA}.{TARGET_TABLE}`.",
+        f"- Область: `{area_name}`.",
+        f"- Целевая таблица: `{schema}.{table}`.",
+        f"- Геометрия: `MultiPolygon`, SRID 4326.",
         f"- Получено элементов Overpass: {downloaded}.",
         f"- Загружено строк в PostGIS: {inserted}.",
         f"- Время выполнения: {elapsed_s:.1f} сек.",
         "",
         "Рабочие таблицы электросетей и адресов не изменялись.",
     ]
-    REPORT_OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output
 
 
-def main() -> None:
+def run(
+    *,
+    schema: str | None = None,
+    table: str | None = None,
+    area_name: str | None = None,
+    report_path: Path | None = None,
+) -> dict[str, Any]:
+    """Пересоздать и заполнить таблицу энергообъектов OSM (MultiPolygon, 4326)."""
+    schema = schema or TARGET_SCHEMA
+    table = table or TARGET_TABLE
+    area_name = area_name or OSM_AREA_NAME
+
     started = time.monotonic()
-    print(f"Downloading OSM power objects for area: {OSM_AREA_NAME}")
-    data = download_overpass(overpass_query(OSM_AREA_NAME))
+    print(f"Downloading OSM power objects -> {schema}.{table}: area `{area_name}`")
+    data = download_overpass(overpass_query(area_name))
     elements = data.get("elements", [])
     rows = [row for element in elements if (row := element_row(element))]
 
     with psycopg.connect(**CONNECTION) as conn:
         conn.execute("SET statement_timeout = '10min'")
-        create_target_table(conn)
-        insert_rows(conn, rows)
-        add_indexes(conn)
+        create_target_table(conn, schema, table)
+        insert_rows(conn, schema, table, rows)
+        add_indexes(conn, schema, table)
         conn.commit()
 
     elapsed_s = time.monotonic() - started
-    write_report(len(elements), len(rows), elapsed_s)
-    print(f"Created {TARGET_SCHEMA}.{TARGET_TABLE}")
+    output = write_report(schema, table, area_name, len(elements), len(rows), elapsed_s, report_path)
+    print(f"Created {schema}.{table}")
     print(f"Downloaded elements: {len(elements)}")
     print(f"Inserted rows: {len(rows)}")
-    print(f"Created {REPORT_OUTPUT}")
+    print(f"Created {output}")
+    return {
+        "schema": schema,
+        "table": table,
+        "area_name": area_name,
+        "downloaded": len(elements),
+        "inserted": len(rows),
+        "elapsed_s": elapsed_s,
+        "report": str(output),
+    }
+
+
+def main() -> None:
+    run()
 
 
 if __name__ == "__main__":

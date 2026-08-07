@@ -142,25 +142,34 @@ def house_as_int(value: str | None) -> int | None:
     return int(digits) if digits else None
 
 
-def point_wkt(lon: float, lat: float) -> str:
-    return f"POINT({lon} {lat})"
+# ~1 м в градусах — точки OSM (addr nodes) приводим к MultiPolygon, как в Sity.MapObjectOSM.
+POINT_HALF_SIZE_DEG = 1e-5
 
 
-def polygon_wkt(points: list[dict[str, Any]]) -> str | None:
+def multipolygon_wkt_from_point(lon: float, lat: float) -> str:
+    h = POINT_HALF_SIZE_DEG
+    ring = (
+        f"{lon - h} {lat - h}, {lon + h} {lat - h}, "
+        f"{lon + h} {lat + h}, {lon - h} {lat + h}, {lon - h} {lat - h}"
+    )
+    return f"MULTIPOLYGON((({ring})))"
+
+
+def multipolygon_wkt_from_ring(points: list[dict[str, Any]]) -> str | None:
     if len(points) < 4:
         return None
     coords = [(float(point["lon"]), float(point["lat"])) for point in points]
     if coords[0] != coords[-1]:
         coords.append(coords[0])
     coord_text = ", ".join(f"{lon} {lat}" for lon, lat in coords)
-    return f"POLYGON(({coord_text}))"
+    return f"MULTIPOLYGON((({coord_text})))"
 
 
 def element_wkt(element: dict[str, Any]) -> str | None:
     if element["type"] == "node":
-        return point_wkt(float(element["lon"]), float(element["lat"]))
+        return multipolygon_wkt_from_point(float(element["lon"]), float(element["lat"]))
     geometry = element.get("geometry") or []
-    return polygon_wkt(geometry)
+    return multipolygon_wkt_from_ring(geometry)
 
 
 def element_row(element: dict[str, Any]) -> dict[str, Any] | None:
@@ -208,13 +217,13 @@ def element_row(element: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def create_target_table(conn: psycopg.Connection) -> None:
+def create_target_table(conn: psycopg.Connection, schema: str, table: str) -> None:
     with conn.cursor() as cur:
-        cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {schema}").format(schema=sql.Identifier(TARGET_SCHEMA)))
+        cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {schema}").format(schema=sql.Identifier(schema)))
         cur.execute(
             sql.SQL("DROP TABLE IF EXISTS {schema}.{table}").format(
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
         cur.execute(
@@ -222,7 +231,7 @@ def create_target_table(conn: psycopg.Connection) -> None:
                 """
                 CREATE TABLE {schema}.{table} (
                     id serial PRIMARY KEY,
-                    geom geometry(Geometry, 4326),
+                    geom geometry(MultiPolygon, 4326),
                     fid bigint,
                     "BUILDING" varchar,
                     "ADDR_CITY" varchar,
@@ -249,11 +258,11 @@ def create_target_table(conn: psycopg.Connection) -> None:
                     "House" integer
                 )
                 """
-            ).format(schema=sql.Identifier(TARGET_SCHEMA), table=sql.Identifier(TARGET_TABLE))
+            ).format(schema=sql.Identifier(schema), table=sql.Identifier(table))
         )
 
 
-def insert_rows(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> None:
+def insert_rows(conn: psycopg.Connection, schema: str, table: str, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
     columns = [
@@ -317,8 +326,8 @@ def insert_rows(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> None:
         VALUES ({values_sql})
         """
     ).format(
-        schema=sql.Identifier(TARGET_SCHEMA),
-        table=sql.Identifier(TARGET_TABLE),
+        schema=sql.Identifier(schema),
+        table=sql.Identifier(table),
         insert_columns=sql.SQL(", ").join(sql.Identifier(col) for col in insert_columns),
         values_sql=values_sql,
     )
@@ -331,39 +340,43 @@ def insert_rows(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> None:
         cur.executemany(query, prepared_rows)
 
 
-def add_indexes(conn: psycopg.Connection) -> None:
+def add_indexes(conn: psycopg.Connection, schema: str, table: str) -> None:
     with conn.cursor() as cur:
         cur.execute(
             sql.SQL("CREATE INDEX {idx} ON {schema}.{table} USING gist (geom)").format(
-                idx=sql.Identifier(f"{TARGET_TABLE}_geom_gix"),
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                idx=sql.Identifier(f"{table}_geom_gix"),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
         cur.execute(
             sql.SQL("CREATE INDEX {idx} ON {schema}.{table} ({osm_id})").format(
-                idx=sql.Identifier(f"{TARGET_TABLE}_osm_id_idx"),
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                idx=sql.Identifier(f"{table}_osm_id_idx"),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
                 osm_id=sql.Identifier("OSM_ID"),
             )
         )
         cur.execute(
             sql.SQL("ANALYZE {schema}.{table}").format(
-                schema=sql.Identifier(TARGET_SCHEMA),
-                table=sql.Identifier(TARGET_TABLE),
+                schema=sql.Identifier(schema),
+                table=sql.Identifier(table),
             )
         )
 
 
 def write_report(
+    schema: str,
+    table: str,
     query_description: str,
     bbox: tuple[float, float, float, float] | None,
     downloaded: int,
     inserted: int,
     elapsed_s: float,
-) -> None:
+    report_path: Path | None = None,
+) -> Path:
     DOCS_DIR.mkdir(exist_ok=True)
+    output = report_path or REPORT_OUTPUT
     generated_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     lines = [
         "# Обновление свежих OSM-адресов",
@@ -371,26 +384,41 @@ def write_report(
         f"Дата формирования: {generated_at}",
         "",
         f"- Источник: `{OVERPASS_URL}`.",
-        f"- Целевая таблица: `{TARGET_SCHEMA}.{TARGET_TABLE}`.",
+        f"- Целевая таблица: `{schema}.{table}`.",
         f"- Режим запроса: {query_description}.",
         f"- BBOX: south={bbox[0]}, west={bbox[1]}, north={bbox[2]}, east={bbox[3]}." if bbox else "- BBOX: не использовался.",
         f"- Включать здания без адресов: {'да' if INCLUDE_BUILDINGS else 'нет'}.",
+        f"- Геометрия: `MultiPolygon`, SRID 4326.",
         f"- Получено элементов Overpass: {downloaded}.",
         f"- Загружено строк в PostGIS: {inserted}.",
         f"- Время выполнения: {elapsed_s:.1f} сек.",
         "",
         "Старая таблица `Sity.MapObjectOSM` не изменялась.",
     ]
-    REPORT_OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output
 
 
-def main() -> None:
+def run(
+    *,
+    schema: str | None = None,
+    table: str | None = None,
+    query_mode: str | None = None,
+    area_name: str | None = None,
+    report_path: Path | None = None,
+) -> dict[str, Any]:
+    """Пересоздать и заполнить таблицу адресов OSM (MultiPolygon, 4326)."""
+    schema = schema or TARGET_SCHEMA
+    table = table or TARGET_TABLE
+    query_mode = (query_mode or QUERY_MODE).lower()
+    area_name = area_name or OSM_AREA_NAME
+
     started = time.monotonic()
     bbox = None
-    if QUERY_MODE == "area":
-        query_description = f"административная область `{OSM_AREA_NAME}`"
-        query = overpass_query_for_area(OSM_AREA_NAME)
-    elif QUERY_MODE == "bbox":
+    if query_mode == "area":
+        query_description = f"административная область `{area_name}`"
+        query = overpass_query_for_area(area_name)
+    elif query_mode == "bbox":
         with psycopg.connect(**CONNECTION) as conn:
             conn.execute("SET statement_timeout = '10min'")
             bbox = cable_bbox(conn)
@@ -399,24 +427,38 @@ def main() -> None:
     else:
         raise ValueError("OSM_QUERY_MODE должен быть `bbox` или `area`.")
 
-    print(f"Downloading Overpass data: {query_description}")
+    print(f"Downloading Overpass addresses -> {schema}.{table}: {query_description}")
     data = download_overpass(query)
     elements = data.get("elements", [])
     rows = [row for element in elements if (row := element_row(element))]
 
     with psycopg.connect(**CONNECTION) as conn:
         conn.execute("SET statement_timeout = '10min'")
-        create_target_table(conn)
-        insert_rows(conn, rows)
-        add_indexes(conn)
+        create_target_table(conn, schema, table)
+        insert_rows(conn, schema, table, rows)
+        add_indexes(conn, schema, table)
         conn.commit()
 
     elapsed_s = time.monotonic() - started
-    write_report(query_description, bbox, len(elements), len(rows), elapsed_s)
-    print(f"Created {TARGET_SCHEMA}.{TARGET_TABLE}")
+    output = write_report(schema, table, query_description, bbox, len(elements), len(rows), elapsed_s, report_path)
+    print(f"Created {schema}.{table}")
     print(f"Downloaded elements: {len(elements)}")
     print(f"Inserted rows: {len(rows)}")
-    print(f"Created {REPORT_OUTPUT}")
+    print(f"Created {output}")
+    return {
+        "schema": schema,
+        "table": table,
+        "query_mode": query_mode,
+        "query_description": query_description,
+        "downloaded": len(elements),
+        "inserted": len(rows),
+        "elapsed_s": elapsed_s,
+        "report": str(output),
+    }
+
+
+def main() -> None:
+    run()
 
 
 if __name__ == "__main__":
